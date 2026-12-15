@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nasirian Games - Mortar Duel</title>
+<style>
+html,body{margin:0;height:100%;background:#0a0a14;color:#eee;font-family:Consolas,monospace}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center}
+canvas{background:#0b1a33;border:2px solid #444;max-width:98vw;height:auto}
+#hud{margin:8px;font-size:16px;min-height:22px;text-align:center}
+#bar button{font-family:inherit;font-size:15px;padding:6px 14px;margin:4px;cursor:pointer}
+#help{font-size:13px;color:#aaa;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="hud"></div>
+<canvas id="c" width="900" height="520"></canvas>
+<div id="bar">
+  <button id="btnPvp">2 Players</button>
+  <button id="btnCpu">vs Computer</button>
+</div>
+<div id="help">↑/↓ angle · ←/→ power · SPACE fire · SPACE next round</div>
+<script>
+(() => {
+const W=900,H=520,ROUNDS=5,G=0.12;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),hud=document.getElementById('hud');
+const PAL=['#2b3445','#34303f','#3a2f2f','#2d3d3a','#3b3a2a'];
+let mode='pvp',hgt,cols,pl,score=[0,0],round=0,turn=0,wind=0,phase='menu',shot=null,boom=null,msg='',hitFlag=false,cpuT=0;
+
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const surf=x=>hgt[clamp(Math.round(x),0,W-1)];
+const sx=i=>pl[i].x+(i===0?-14:14);          // soldier x
+const name=i=>(mode==='cpu'&&i===1)?'Computer':'Player '+(i+1);
+
+function newRound(){
+  hgt=new Float32Array(W); cols=[];
+  for(let b=0;b*40<W;b++){
+    const h=110+Math.random()*230;
+    cols.push(PAL[Math.floor(Math.random()*PAL.length)]);
+    for(let x=b*40;x<Math.min(W,b*40+40);x++) hgt[x]=H-h;
+  }
+  const xs=[Math.round(rnd(110,240)),Math.round(rnd(W-240,W-110))];
+  xs.forEach(x=>{const y=hgt[x];for(let k=x-18;k<=x+18;k++)hgt[k]=y;}); // flat rooftops
+  pl=xs.map(x=>({x,a:45,v:55}));
+  wind=rnd(-0.02,0.02);
+  turn=round%2; phase='aim'; shot=null; boom=null; msg=''; hitFlag=false;
+}
+
+function mk(i,a,v){
+  const p=pl[i],d=i===0?1:-1,r=a*Math.PI/180,s=v*0.1;
+  const bx=p.x,by=surf(p.x)-6;
+  return {x:bx+d*16*Math.cos(r),y:by-16*Math.sin(r),vx:d*s*Math.cos(r),vy:-s*Math.sin(r),trail:[]};
+}
+
+function step(s,tg){
+  s.vx+=wind; s.vy+=G; s.x+=s.vx; s.y+=s.vy;
+  s.trail.push([s.x,s.y]); if(s.trail.length>60) s.trail.shift();
+  if(s.x<0||s.x>=W||s.y>H) return 'out';
+  if(tg){const dx=s.x-tg.x,dy=s.y-tg.y; if(dx*dx+dy*dy<144) return 'hit';}
+  if(s.y>=hgt[Math.round(s.x)]) return 'ground';
+  return 'fly';
+}
+
+function target(){const j=1-turn,x=sx(j);return {x,y:surf(x)-9};}
+
+function crater(cx,cy,r){
+  for(let x=Math.max(0,Math.floor(cx-r));x<=Math.min(W-1,Math.ceil(cx+r));x++){
+    const dd=r*r-(x-cx)*(x-cx); if(dd<=0) continue;
+    const s=Math.sqrt(dd),y0=cy-s,y1=Math.min(H,cy+s);
+    if(hgt[x]>=y0&&hgt[x]<y1) hgt[x]=y1;
+  }
+}
+
+function fire(){
+  shot=mk(turn,pl[turn].a,pl[turn].v); phase='fly'; updateHud();
+  requestAnimationFrame(flyLoop);
+}
+
+function flyLoop(){
+  if(phase!=='fly') return;
+  const tg=target();
+  for(let k=0;k<3;k++){
+    const r=step(shot,tg);
+    if(r!=='fly'){ land(r); draw(); return; }
+  }
+  draw(); requestAnimationFrame(flyLoop);
+}
+
+function land(r){
+  const tg=target(),s=shot; shot=null;
+  if(r==='out'){ hitFlag=false; resolve(); return; }
+  const hit=r==='hit'||Math.hypot(s.x-tg.x,s.y-tg.y)<30;
+  crater(s.x,s.y,26);
+  hitFlag=hit; boom={x:s.x,y:s.y,t:18};
+  msg=hit?'DIRECT HIT!':'Miss...';
+  phase='fx'; boomLoop();
+}
+
+function boomLoop(){
+  draw();
+  if(--boom.t>0) requestAnimationFrame(boomLoop); else resolve();
+}
+
+function resolve(){
+  boom=null;
+  if(hitFlag){ score[turn]++; phase='over'; msg=name(turn)+' wins the round! SPACE = next round'; }
+  else { turn^=1; phase='aim'; msg=''; }
+  updateHud(); draw(); scheduleCpu();
+}
+
+function aim(){
+  const tg={x:sx(0),y:surf(sx(0))-9};
+  let best=null;
+  for(let a=10;a<=80;a+=3) for(let v=20;v<=100;v+=4){
+    const s=mk(1,a,v); let md=1e9;
+    for(let n=0;n<1200;n++){
+      const r=step(s,null);
+      md=Math.min(md,Math.hypot(s.x-tg.x,s.y-tg.y));
+      if(r!=='fly') break;
+    }
+    if(!best||md<best.md) best={a,v,md};
+  }
+  return best;
+}
+
+function scheduleCpu(){
+  clearTimeout(cpuT);
+  if(!(mode==='cpu'&&phase==='aim'&&turn===1)) return;
+  cpuT=setTimeout(()=>{
+    if(phase!=='aim'||turn!==1) return;
+    const b=aim();
+    pl[1].a=clamp(Math.round(b.a+rnd(-2,2)),5,85);
+    pl[1].v=clamp(Math.round(b.v+rnd(-3,3)),10,100);
+    updateHud(); draw();
+    cpuT=setTimeout(()=>{ if(phase==='aim'&&turn===1) fire(); },600);
+  },800);
+}
+
+function nextRound(){
+  round++;
+  if(round>=ROUNDS){
+    phase='end';
+    const w=score[0]===score[1]?'Draw!':(score[0]>score[1]?name(0):name(1))+' wins the match!';
+    msg=w+' SPACE = play again';
+    updateHud(); draw(); return;
+  }
+  newRound(); updateHud(); draw(); scheduleCpu();
+}
+
+function start(m){
+  mode=m; score=[0,0]; round=0; newRound(); updateHud(); draw(); scheduleCpu();
+}
+
+function updateHud(){
+  if(phase==='menu'){ hud.textContent='NASIRIAN GAMES - MORTAR DUEL'; return; }
+  const p=pl[turn];
+  hud.textContent=`Round ${round+1}/${ROUNDS} | ${name(0)} ${score[0]} - ${score[1]} ${name(1)} | Turn: ${name(turn)} | Angle ${p.a}° Power ${p.v} | Wind ${wind>=0?'→':'←'} ${Math.abs(wind*1000).toFixed(0)}`;
+}
+
+function draw(){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#0b1a33'); g.addColorStop(1,'#2c4a6e');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  if(!hgt) return;
+  for(let x=0;x<W;x++){const t=hgt[x];ctx.fillStyle=cols[Math.floor(x/40)];ctx.fillRect(x,t,1,H-t);}
+  ctx.fillStyle='#ffd966';
+  for(let x=6;x<W;x+=12) for(let y=20;y<H-10;y+=16)
+    if(y>hgt[x]+10&&((x*7+y*13)%5)<2) ctx.fillRect(x,y,5,7);
+
+  pl.forEach((p,i)=>{
+    const col=i===0?'#7fd1ff':'#ff8a8a', d=i===0?1:-1, r=p.a*Math.PI/180;
+    const y=surf(p.x);
+    ctx.fillStyle='#555'; ctx.fillRect(p.x-8,y-6,16,6);
+    ctx.strokeStyle=col; ctx.lineWidth=4;
+    ctx.beginPath(); ctx.moveTo(p.x,y-6);
+    ctx.lineTo(p.x+d*22*Math.cos(r),y-6-22*Math.sin(r)); ctx.stroke();
+    const x=sx(i), ys=surf(x);
+    ctx.fillStyle=col;
+    ctx.beginPath(); ctx.arc(x,ys-15,4,0,Math.PI*2); ctx.fill();
+    ctx.fillRect(x-3,ys-11,6,8);
+    ctx.fillRect(x-3,ys-3,2,3); ctx.fillRect(x+1,ys-3,2,3);
+  });
+
+  if(shot){
+    ctx.fillStyle='rgba(255,224,102,0.6)';
+    for(const [tx,ty] of shot.trail) ctx.fillRect(tx-1,ty-1,2,2);
+    ctx.fillStyle='#ffe066'; ctx.beginPath(); ctx.arc(shot.x,shot.y,3,0,Math.PI*2); ctx.fill();
+  }
+  if(boom){
+    ctx.fillStyle='rgba(255,150,40,0.8)';
+    ctx.beginPath(); ctx.arc(boom.x,boom.y,(18-boom.t)*1.5+10,0,Math.PI*2); ctx.fill();
+  }
+  if(msg){
+    ctx.fillStyle='#fff'; ctx.font='bold 20px monospace'; ctx.textAlign='center';
+    ctx.fillText(msg,W/2,60);
+  }
+}
+
+document.getElementById('btnPvp').onclick=e=>{start('pvp');e.currentTarget.blur();};
+document.getElementById('btnCpu').onclick=e=>{start('cpu');e.currentTarget.blur();};
+
+addEventListener('keydown',e=>{
+  const k=e.key;
+  if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(k)) return;
+  e.preventDefault();
+  if(phase==='aim'&&(mode==='pvp'||turn===0)){
+    const p=pl[turn];
+    if(k==='ArrowUp') p.a=clamp(p.a+1,5,85);
+    else if(k==='ArrowDown') p.a=clamp(p.a-1,5,85);
+    else if(k==='ArrowRight') p.v=clamp(p.v+1,10,100);
+    else if(k==='ArrowLeft') p.v=clamp(p.v-1,10,100);
+    else if(k===' '&&!e.repeat){ fire(); return; }
+    updateHud(); draw();
+  } else if(k===' '&&!e.repeat){
+    if(phase==='over') nextRound();
+    else if(phase==='end') start(mode);
+  }
+});
+
+newRound(); phase='menu'; msg='Choose a mode below'; updateHud(); draw();
+})();
+</script>
+</body>
+</html>
